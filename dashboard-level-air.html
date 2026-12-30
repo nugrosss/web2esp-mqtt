@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monitoring Level Air</title>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--tx:#1b2430;--mut:#6a7686;--bd:#dfe4ea;--ok:#13a05b;--bad:#d6322b;--warn:#d98a00;--pri:#0a64d8}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:var(--bg);color:var(--tx)}
+header{background:#14202e;color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header h1{font-size:18px;margin:0;flex:1}
+.pill{font-size:12px;padding:4px 10px;border-radius:12px;background:#56606c;color:#fff;white-space:nowrap}
+.pill.ok{background:var(--ok)}.pill.bad{background:var(--bad)}.pill.warn{background:var(--warn)}
+button{font:inherit;font-size:14px;padding:7px 14px;border-radius:6px;border:1px solid var(--bd);background:#fff;cursor:pointer}
+button.pri{background:var(--pri);color:#fff;border-color:var(--pri)}
+header button{background:#25364a;color:#fff;border-color:#3a4d63}
+.panel{background:var(--card);border-bottom:1px solid var(--bd);padding:16px}
+.panel.hidden{display:none}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px 16px;max-width:1100px}
+.form label{display:block;font-size:12px;color:var(--mut);margin-bottom:4px}
+.form input,.form textarea{width:100%;font:inherit;font-size:14px;padding:7px 9px;border:1px solid var(--bd);border-radius:6px}
+.form textarea{min-height:110px;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.wide{grid-column:1/-1}
+.hint{font-size:12px;color:var(--mut);margin-top:4px}
+#err{color:var(--bad);font-size:13px;margin-top:8px}
+.summary{display:flex;gap:10px;flex-wrap:wrap;padding:14px 16px 0;max-width:1400px;margin:auto}
+.summary div{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:8px 14px;font-size:13px;color:var(--mut)}
+.summary b{font-size:18px;color:var(--tx);margin-right:4px}
+main{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;padding:14px 16px;max-width:1400px;margin:auto}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;border-top:4px solid #b8c1cc}
+.card.on{border-top-color:var(--ok)}.card.stale{border-top-color:var(--warn)}.card.off{border-top-color:var(--bad)}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.name{font-weight:600;font-size:15px}
+.topic{font-size:11px;color:var(--mut);font-family:ui-monospace,Consolas,monospace}
+.big{margin:10px 0 2px;font-size:36px;font-weight:700;font-variant-numeric:tabular-nums}
+.big small{font-size:15px;color:var(--mut);font-weight:400;margin-left:4px}
+.lbl{font-size:12px;color:var(--mut)}
+canvas{width:100%;height:60px;display:block;margin:8px 0 4px}
+.range{display:flex;justify-content:space-between;font-size:11px;color:var(--mut)}
+table{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}
+td{padding:4px 0;border-top:1px solid #eef1f4}
+td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.tag{font-size:11px;padding:2px 7px;border-radius:9px;color:#fff;background:#8995a3}
+.tag.ok{background:var(--ok)}.tag.bad{background:var(--bad)}.tag.warn{background:var(--warn)}
+.empty{grid-column:1/-1;text-align:center;color:var(--mut);padding:40px}
+.foot{font-size:12px;color:var(--mut);text-align:center;padding:0 16px 20px}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Monitoring Level Air</h1>
+  <span id="conn" class="pill bad">Terputus</span>
+  <button id="btnSet">Pengaturan</button>
+</header>
+
+<section id="settings" class="panel hidden">
+  <div class="form">
+    <div class="wide">
+      <label>Broker WebSocket (wss://host:port/path)</label>
+      <input id="fUrl" placeholder="wss://mqtt.contoh.id:8884/mqtt">
+      <div class="hint">Browser tidak bisa memakai port 8883 (MQTT TCP). Broker harus membuka listener WebSocket, biasanya 8884 atau 443.</div>
+    </div>
+    <div><label>Username</label><input id="fUser" autocomplete="username"></div>
+    <div><label>Password</label><input id="fPass" type="password" autocomplete="current-password"></div>
+    <div><label>Tanda "tidak update" setelah (detik)</label><input id="fStale" type="number" min="5"></div>
+    <div><label><input id="fRemember" type="checkbox" style="width:auto"> Ingat password di browser ini</label>
+      <div class="hint">Jangan dicentang di komputer bersama.</div></div>
+    <div class="wide">
+      <label>Daftar stasiun (satu per baris: <code>topic | nama</code>)</label>
+      <textarea id="fTopics"></textarea>
+    </div>
+  </div>
+  <div style="margin-top:12px">
+    <button class="pri" id="btnConnect">Simpan &amp; Hubungkan</button>
+    <button id="btnDisconnect">Putuskan</button>
+  </div>
+  <div id="err"></div>
+</section>
+
+<div class="summary" id="summary"></div>
+<main id="grid"></main>
+<p class="foot">Data hanya ditampilkan langsung dari MQTT, tidak disimpan. Grafik berisi data sejak halaman ini dibuka.</p>
+
+<script>
+const $ = id => document.getElementById(id);
+const DEF = {
+  url: 'wss://mqtt.dpuair.jatimprov.info:8884/mqtt',
+  user: '',
+  pass: '',
+  remember: false,
+  stale: 30,
+  topics: 'pasuruan/lebak | Pasuruan - Lebak\npasuruan/bokwedi | Pasuruan - Bokwedi\npusda/jember | Jember\npusda/madura | Madura'
+};
+const KNOWN = ['empty_height','water_level','flow_velocity','instant_flow','cumulative_flow','flow_signal','level_signal',
+               'relay','relay_mode','modbus_ok','rssi','uptime'];
+const LABELS = {flow_velocity:'Flow Velocity (m/s)', instant_flow:'Debit (m³/s)', cumulative_flow:'Debit kumulatif (m³)'};
+const MAX_POINTS = 300;
+
+let cfg = loadCfg();
+let client = null;
+let stations = {};   // topic -> station
+
+function loadCfg() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem('levelAirCfg') || '{}'); } catch (e) {}
+  return Object.assign({}, DEF, s);
+}
+function saveCfg() {
+  const c = Object.assign({}, cfg);
+  if (!c.remember) c.pass = '';
+  try { localStorage.setItem('levelAirCfg', JSON.stringify(c)); } catch (e) {}
+}
+
+function parseTopics(text) {
+  return text.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+    const [t, ...n] = l.split('|');
+    const topic = t.trim();
+    return {topic, name: (n.join('|').trim() || topic)};
+  }).filter(x => x.topic && !/[#+]/.test(x.topic));
+}
+
+function fmt(v, d = 3) {
+  return (typeof v === 'number' && isFinite(v)) ? v.toFixed(d) : '–';
+}
+function fmtUptime(s) {
+  if (typeof s !== 'number') return '–';
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + 'h ' : '') + h + 'j ' + m + 'm';
+}
+function fmtAgo(ms) {
+  if (!ms) return 'belum ada data';
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return s + ' detik lalu';
+  if (s < 3600) return Math.floor(s / 60) + ' menit lalu';
+  return Math.floor(s / 3600) + ' jam lalu';
+}
+
+// ---------------- KARTU ----------------
+function buildCards() {
+  stations = {};
+  const grid = $('grid');
+  grid.innerHTML = '';
+  const list = parseTopics(cfg.topics);
+  if (!list.length) {
+    grid.innerHTML = '<div class="empty">Belum ada stasiun. Buka Pengaturan dan isi daftar topic.</div>';
+    return;
+  }
+  for (const it of list) {
+    const el = document.createElement('div');
+    el.className = 'card';
+    el.innerHTML = `
+      <div class="top"><div><div class="name"></div><div class="topic"></div></div><span class="tag" data-k="st">–</span></div>
+      <div class="big"><span data-k="wl">–</span><small>m</small></div>
+      <div class="lbl">Water Level</div>
+      <canvas></canvas>
+      <div class="range"><span data-k="min"></span><span data-k="max"></span></div>
+      <table>
+        <tr><td>Empty Height</td><td data-k="eh">–</td></tr>
+        <tr><td>Sinyal level</td><td data-k="ls">–</td></tr>
+        <tr><td>Sinyal flow</td><td data-k="fs">–</td></tr>
+        <tbody data-k="extra"></tbody>
+        <tr><td>Relay</td><td data-k="rl">–</td></tr>
+        <tr><td>Modbus</td><td data-k="mb">–</td></tr>
+        <tr><td>RSSI WiFi</td><td data-k="rssi">–</td></tr>
+        <tr><td>Uptime ESP</td><td data-k="up">–</td></tr>
+        <tr><td>Update terakhir</td><td data-k="ago">belum ada data</td></tr>
+      </table>`;
+    el.querySelector('.name').textContent = it.name;
+    el.querySelector('.topic').textContent = it.topic;
+    grid.appendChild(el);
+    const q = k => el.querySelector(`[data-k="${k}"]`);
+    stations[it.topic] = {
+      ...it, el, q, canvas: el.querySelector('canvas'),
+      hist: [], last: null, lastMs: 0, status: null
+    };
+  }
+  renderSummary();
+}
+
+function stateOf(st) {
+  if (st.status === 'offline') return 'off';
+  if (!st.lastMs) return st.status === 'online' ? 'on' : 'none';
+  return (Date.now() - st.lastMs) / 1000 > cfg.stale ? 'stale' : 'on';
+}
+
+function renderStatus(st) {
+  const s = stateOf(st);
+  const tag = st.q('st');
+  const map = {on: ['ok', 'Online'], stale: ['warn', 'Tidak update'], off: ['bad', 'Offline'], none: ['', 'Menunggu']};
+  tag.className = 'tag ' + map[s][0];
+  tag.textContent = map[s][1];
+  st.el.className = 'card ' + (s === 'none' ? '' : s);
+  st.q('ago').textContent = fmtAgo(st.lastMs);
+}
+
+function render(st) {
+  const d = st.last || {};
+  st.q('wl').textContent = fmt(d.water_level);
+  st.q('eh').textContent = fmt(d.empty_height) + ' m';
+  st.q('ls').textContent = fmt(d.level_signal, 0);
+  st.q('fs').textContent = fmt(d.flow_signal, 0);
+
+  const rl = st.q('rl');
+  if (typeof d.relay === 'boolean') {
+    rl.innerHTML = '';
+    const t = document.createElement('span');
+    t.className = 'tag ' + (d.relay ? 'ok' : '');
+    t.textContent = d.relay ? 'ON' : 'OFF';
+    rl.append(t, ' ' + (d.relay_mode === 'auto' ? 'otomatis' : d.relay_mode === 'manual' ? 'manual' : ''));
+  } else rl.textContent = '–';
+
+  const mb = st.q('mb');
+  if (typeof d.modbus_ok === 'boolean') {
+    mb.innerHTML = '';
+    const t = document.createElement('span');
+    t.className = 'tag ' + (d.modbus_ok ? 'ok' : 'bad');
+    t.textContent = d.modbus_ok ? 'OK' : 'ERROR';
+    mb.append(t);
+  } else mb.textContent = '–';
+
+  st.q('rssi').textContent = typeof d.rssi === 'number' ? d.rssi + ' dBm' : '–';
+  st.q('up').textContent = fmtUptime(d.uptime);
+
+  // data lain yang belum dikenal (mis. flow_velocity jika nanti diaktifkan)
+  const ex = st.q('extra');
+  ex.innerHTML = '';
+  for (const k of Object.keys(d)) {
+    if (['empty_height','water_level','flow_signal','level_signal','relay','relay_mode','modbus_ok','rssi','uptime'].includes(k)) continue;
+    const tr = document.createElement('tr');
+    const a = document.createElement('td'), b = document.createElement('td');
+    a.textContent = LABELS[k] || k;
+    b.textContent = typeof d[k] === 'number' ? fmt(d[k]) : String(d[k]);
+    tr.append(a, b);
+    ex.append(tr);
+  }
+
+  renderStatus(st);
+  drawSpark(st);
+}
+
+function drawSpark(st) {
+  const c = st.canvas, dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+  g.clearRect(0, 0, w, h);
+  const pts = st.hist;
+  if (pts.length < 2) {
+    g.fillStyle = '#9aa5b1'; g.font = '11px system-ui';
+    g.fillText('Grafik muncul setelah ada 2 data', 4, h / 2 + 4);
+    st.q('min').textContent = ''; st.q('max').textContent = '';
+    return;
+  }
+  let mn = Infinity, mx = -Infinity;
+  for (const p of pts) { mn = Math.min(mn, p.v); mx = Math.max(mx, p.v); }
+  const pad = (mx - mn) * 0.1 || 0.05;
+  const lo = mn - pad, hi = mx + pad;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1;
+  const x = t => (t1 === t0 ? 0 : (t - t0) / (t1 - t0)) * (w - 2) + 1;
+  const y = v => h - 2 - (v - lo) / (hi - lo) * (h - 4);
+  g.beginPath();
+  pts.forEach((p, i) => i ? g.lineTo(x(p.t), y(p.v)) : g.moveTo(x(p.t), y(p.v)));
+  g.strokeStyle = '#0a64d8'; g.lineWidth = 1.6; g.stroke();
+  g.lineTo(x(t1), h); g.lineTo(x(t0), h); g.closePath();
+  g.fillStyle = 'rgba(10,100,216,.08)'; g.fill();
+  st.q('min').textContent = 'min ' + mn.toFixed(3) + ' m';
+  st.q('max').textContent = 'maks ' + mx.toFixed(3) + ' m';
+}
+
+function renderSummary() {
+  const all = Object.values(stations);
+  const n = s => all.filter(x => stateOf(x) === s).length;
+  $('summary').innerHTML =
+    `<div><b>${all.length}</b>stasiun</div><div><b style="color:var(--ok)">${n('on')}</b>online</div>` +
+    `<div><b style="color:var(--warn)">${n('stale')}</b>tidak update</div><div><b style="color:var(--bad)">${n('off')}</b>offline</div>`;
+}
+
+// ---------------- MQTT ----------------
+function setConn(cls, text) {
+  $('conn').className = 'pill ' + cls;
+  $('conn').textContent = text;
+}
+
+function connect() {
+  disconnect();
+  $('err').textContent = '';
+  if (!cfg.url) { $('err').textContent = 'Isi alamat broker WebSocket dulu.'; openSettings(true); return; }
+  if (typeof mqtt === 'undefined') { $('err').textContent = 'Library MQTT gagal dimuat. Cek koneksi internet.'; return; }
+
+  setConn('warn', 'Menghubungkan...');
+  client = mqtt.connect(cfg.url, {
+    username: cfg.user || undefined,
+    password: cfg.pass || undefined,
+    clientId: 'web-level-' + Math.random().toString(16).slice(2, 10),
+    clean: true,
+    reconnectPeriod: 5000,
+    connectTimeout: 10000
+  });
+
+  client.on('connect', () => {
+    setConn('ok', 'Terhubung');
+    $('err').textContent = '';
+    const subs = [];
+    for (const t of Object.keys(stations)) subs.push(t, t + '/status');
+    client.subscribe(subs, {qos: 0}, err => { if (err) $('err').textContent = 'Gagal subscribe: ' + err.message; });
+  });
+  client.on('reconnect', () => setConn('warn', 'Menyambung ulang...'));
+  client.on('offline', () => setConn('bad', 'Terputus'));
+  client.on('close', () => { if (client && !client.connected) setConn('bad', 'Terputus'); });
+  client.on('error', e => {
+    const m = String(e && e.message || e);
+    $('err').textContent = /auth|Not authorized|Bad user/i.test(m)
+      ? 'Username/password ditolak broker.'
+      : 'Error: ' + m + ' (cek alamat WebSocket broker)';
+  });
+
+  client.on('message', (topic, buf) => {
+    const msg = buf.toString();
+    if (topic.endsWith('/status')) {
+      const st = stations[topic.slice(0, -7)];
+      if (st) { st.status = msg.trim(); renderStatus(st); renderSummary(); }
+      return;
+    }
+    const st = stations[topic];
+    if (!st) return;
+    let d;
+    try { d = JSON.parse(msg); } catch (e) { return; }
+    st.last = d;
+    st.lastMs = Date.now();
+    if (st.status === 'offline') st.status = 'online';
+    if (typeof d.water_level === 'number' && isFinite(d.water_level)) {
+      st.hist.push({t: st.lastMs, v: d.water_level});
+      if (st.hist.length > MAX_POINTS) st.hist.shift();
+    }
+    render(st);
+    renderSummary();
+  });
+}
+
+function disconnect() {
+  if (client) { client.end(true); client = null; }
+  setConn('bad', 'Terputus');
+}
+
+// ---------------- PENGATURAN ----------------
+function openSettings(show) {
+  $('settings').classList.toggle('hidden', !show);
+}
+function fillForm() {
+  $('fUrl').value = cfg.url;
+  $('fUser').value = cfg.user;
+  $('fPass').value = cfg.pass;
+  $('fRemember').checked = cfg.remember;
+  $('fStale').value = cfg.stale;
+  $('fTopics').value = cfg.topics;
+}
+$('btnSet').onclick = () => openSettings($('settings').classList.contains('hidden'));
+$('btnDisconnect').onclick = disconnect;
+$('btnConnect').onclick = () => {
+  cfg.url = $('fUrl').value.trim();
+  cfg.user = $('fUser').value.trim();
+  cfg.pass = $('fPass').value;
+  cfg.remember = $('fRemember').checked;
+  cfg.stale = Math.max(5, parseInt($('fStale').value, 10) || 30);
+  cfg.topics = $('fTopics').value;
+  saveCfg();
+  buildCards();
+  connect();
+  if (client) openSettings(false);
+};
+
+setInterval(() => {
+  Object.values(stations).forEach(renderStatus);
+  renderSummary();
+}, 1000);
+window.addEventListener('resize', () => Object.values(stations).forEach(drawSpark));
+
+fillForm();
+buildCards();
+if (cfg.url && cfg.user && cfg.pass) connect(); else openSettings(true);
+</script>
+</body>
+</html>
